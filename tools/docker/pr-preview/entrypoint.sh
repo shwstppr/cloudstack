@@ -17,6 +17,7 @@
 # under the License.
 
 set -euo pipefail
+elapsed() { printf '%dm%02ds since container start' $((SECONDS / 60)) $((SECONDS % 60)); }
 
 A=/artifacts
 LOGDIR=/var/log/cloudstack/management
@@ -108,7 +109,7 @@ until nc -z localhost 8096; do
     kill -0 $MS_PID 2>/dev/null || { echo "Management server exited"; tail -50 "$LOGDIR/management-server.out"; exit 1; }
     sleep 5
 done
-echo "==> API up (host ports are printed by cs-pr-preview.sh up)"
+echo "==> API up after $(elapsed) (host ports are printed by cs-pr-preview.sh up)"
 
 if [ "$DEPLOY_ZONE" = "true" ] && [ ! -f /var/lib/mysql/.cs-zone ]; then
     if [ ! -f "$ZONE_CFG" ]; then
@@ -123,5 +124,5 @@ if [ "$DEPLOY_ZONE" = "true" ] && [ ! -f /var/lib/mysql/.cs-zone ]; then
     fi
 fi
 
-echo "==> Ready"
+echo "==> Ready after $(elapsed)"
 wait $MS_PID

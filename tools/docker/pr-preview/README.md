@@ -162,7 +162,13 @@ swappable with `UI_FROM`:
 
 - **`auto`** (default): `artifact` if it exists, otherwise `build`.
 
-## Proposal: publish the UI build from `ui.yml`
+## Proposal: CI changes
+
+Neither change below is needed for this tool to work. Each removes a
+step's cost: the first, the local UI build; the second, most of the
+server artifact download.
+
+### Publish the UI build from `ui.yml`
 
 `ui.yml` already runs `npm run build` for every PR and push, then discards
 the result. Uploading it would let this tool download the UI (about 15 MB,
@@ -206,6 +212,43 @@ else in the workflow changes:
 - Storage: one ~15 MB zip per run, kept 7 days.
 - No change is needed here: `UI_FROM=auto` (the default) uses `ui-dist`
   whenever the commit has one and builds locally otherwise.
+
+### Smaller server artifact from `ci.yml`
+
+`build-artifacts` is about 1 GB: every `target/` directory plus the
+CloudStack part of `~/.m2`, in one zip. GitHub serves an artifact only as a
+single zip, so this tool downloads all of it and then extracts the roughly
+150 MB it needs. With artifact storage limiting each connection, that
+download takes about 5 of the 10 minutes in the best case above.
+
+The fix is to split the same files into two artifacts, without
+duplicating anything:
+
+- a small runtime artifact with only what a running management server
+  needs (the shaded client jar and its libraries, config, database
+  scripts, system VM template metadata and Marvin), about 150 MB
+  compressed, measured on a PR's extracted files;
+- the rest of the build output and `~/.m2` part, as now.
+
+The test jobs would download and extract both, so they get exactly the
+files they get today, and storage per run stays the same. This tool would
+download only the runtime artifact, falling back to `build-artifacts` for
+older runs.
+
+Retention could also differ between the two. `build-artifacts` sets no
+`retention-days` today, so the repository default applies; there are about
+1,650 of them, roughly 1.7 TB. The large artifact only needs to live long
+enough to re-run failed test jobs, while the small runtime one could be
+kept longer so older PRs can still be previewed.
+
+Expected effect, from the measured download speed (about 8.5 MB/s):
+
+| Step | Today | With a runtime artifact |
+|---|---|---|
+| Server artifact download | ~5 min (1 GB) | under 1 min (~150 MB) |
+| Extract | ~0.5 min | ~0.2 min |
+| Time to UI login with `ui-dist` (warm machine) | ~10.5 min | ~6 min |
+| Disk needed during download | ~2 GB | ~0.3 GB |
 
 ## Timings seen
 

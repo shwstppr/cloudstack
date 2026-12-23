@@ -49,6 +49,16 @@ EOF
     exit 1
 }
 
+# Step timings, printed at the end of `up`.
+T0=$SECONDS; T_LAST=$SECONDS; TIMINGS=()
+fmt_time() { printf '%dm%02ds' $(($1 / 60)) $(($1 % 60)); }
+mark() { TIMINGS+=("$(printf '%-24s %s' "$1" "$(fmt_time $((SECONDS - T_LAST)))")"); T_LAST=$SECONDS; }
+print_timings() {
+    echo "==> Time taken"
+    [ ${#TIMINGS[@]} -eq 0 ] || printf '  %s\n' "${TIMINGS[@]}"
+    printf '  %-24s %s\n' total "$(fmt_time $((SECONDS - T0)))"
+}
+
 need() { command -v "$1" >/dev/null || { echo "Missing required tool: $1"; exit 1; }; }
 
 # Artifact storage throttles each connection (~200 KB/s seen), so fetch ranged chunks in parallel.
@@ -233,6 +243,7 @@ cmd_up() {
         echo "The build job uploads it after compiling; wait for it to finish and retry."
         exit 1
     fi
+    mark "PR and run lookup"
 
     local dir="$CACHE/pr-$pr/${run_sha:0:10}"
     if [ ! -f "$dir/.ready" ]; then
@@ -241,6 +252,7 @@ cmd_up() {
         if [ ! -f "$dir/targets.tar.gz" ] && [ ! -f "$dir/artifact.zip" ]; then
             echo "==> Downloading artifact $aid from run $run_id (about 1 GB)"
             download_artifact "$aid" "$dir/artifact.zip" || { echo "Download failed"; exit 1; }
+            mark "artifact download"
         fi
         echo "==> Extracting only what the runner needs"
         [ -f "$dir/targets.tar.gz" ] || unzip -o -q "$dir/artifact.zip" targets.tar.gz -d "$dir"
@@ -256,6 +268,7 @@ cmd_up() {
         printf 'PR #%s: %s\ncommit %s, CI run %s\n' "$pr" "$title" "$run_sha" "$run_id" > "$dir/PR_INFO"
         touch "$dir/.ready"
         echo "  cached in $dir ($(du -sh "$dir" | cut -f1))"
+        mark "extract and fetch sources"
     else
         echo "==> Using cached build in $dir"
     fi
@@ -276,8 +289,9 @@ cmd_up() {
     if $ui && [ ! -f "$dir/ui/dist/index.html" ]; then
         need docker
         get_ui "$run_sha" "$dir" || { echo "No UI; rerun with --no-ui for API only"; exit 1; }
+        mark "UI (${UI_FROM:-auto})"
     fi
-    $fetch_only && return 0
+    $fetch_only && { print_timings; return 0; }
 
     echo "==> Starting container (project cs-pr-$pr)"
     # Free this PR's own ports first so a restart keeps the same numbers.
@@ -294,6 +308,9 @@ cmd_up() {
     fi
     HTTP_PORT=$http_port API_PORT=$api_port ZONE_CFG="$zone_cfg" DEPLOY_ZONE="$deploy_zone" ARTIFACTS_DIR="$dir" \
         docker compose -f "$HERE/docker-compose.yml" -p "cs-pr-$pr" up -d $build --force-recreate
+    mark "runner image and start"
+    print_timings
+    echo "  The container then needs about 5 min until the UI works; it prints its own times."
     echo "Follow startup with: $0 logs $pr"
     $ui && echo "UI:  http://localhost:$http_port/client/ (admin/password)"
     echo "API: http://localhost:$http_port/client/api (admin/password)"
