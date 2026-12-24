@@ -211,7 +211,7 @@ build_ui() {
     rm -rf "$src" && mkdir -p "$src"
     echo "==> Fetching ui/ source at $sha"
     curl -fsSL "https://codeload.github.com/$REPO/tar.gz/$sha" \
-        | tar -xz -C "$src" --strip-components=1 --wildcards '*/ui/*' || return 1
+        | tar -xz -C "$src" --strip-components=1 '*/ui/*' || return 1
     lockhash=$(sha256sum "$src/ui/package-lock.json" | cut -c1-12)
     nm="$CACHE/ui-cache/node$node-$lockhash"
     # Pre-create the mount point so docker doesn't create it as root.
@@ -281,7 +281,7 @@ cmd_up() {
         echo "==> Extracting only what the runner needs"
         [ -f "$dir/targets.tar.gz" ] || unzip -o -q "$dir/artifact.zip" targets.tar.gz -d "$dir"
         # target dirs are archived as ./x/target, the explicit paths without ./
-        tar -xzf "$dir/targets.tar.gz" -C "$dir" --wildcards \
+        tar -xzf "$dir/targets.tar.gz" -C "$dir" \
             './client/target/cloud-client-ui-*.jar' './client/target/lib' './client/target/conf' './client/target/utilities' \
             './developer/target/db' 'utils/conf' 'tools/marvin/dist' 'engine/schema/dist'
         # Only the extracted runtime files are kept; KEEP_ARTIFACT=true keeps the 1 GB download too.
