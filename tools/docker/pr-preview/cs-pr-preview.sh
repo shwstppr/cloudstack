@@ -61,6 +61,25 @@ print_timings() {
 
 need() { command -v "$1" >/dev/null || { echo "Missing required tool: $1"; exit 1; }; }
 
+# BSD (macOS) and GNU (Linux) stat take the "size in bytes" flag differently.
+# On GNU, -f is a no-arg flag, so a failed `-f %z` also writes a bogus filesystem-info block
+# to stdout (not just stderr) -- capture it and only use it once we know it actually succeeded.
+filesize() {
+    local out
+    out=$(stat -f %z "$1" 2>/dev/null) && { printf '%s\n' "$out"; return 0; }
+    stat -c %s "$1" 2>/dev/null
+}
+
+# Portable stand-in for `du -sb`, which BSD du doesn't support.
+dir_bytes() {
+    local f total=0
+    for f in "$1"/*; do
+        [ -f "$f" ] || continue
+        total=$((total + $(filesize "$f" 2>/dev/null || echo 0)))
+    done
+    echo "$total"
+}
+
 # Artifact storage throttles each connection (~200 KB/s seen), so fetch ranged chunks in parallel.
 # Each attempt gets a fresh signed URL (valid ~10 min); finished chunks are kept, so reruns resume.
 signed_url() {
@@ -74,7 +93,7 @@ fetch_chunk() {
     start=$((i * csize)); end=$((start + csize - 1)); [ $end -lt $total ] || end=$((total - 1))
     len=$((end - start + 1))
     for attempt in $(seq 1 10); do
-        have=$(stat -c %s "$parts/$i" 2>/dev/null || echo 0)
+        have=$(filesize "$parts/$i" 2>/dev/null || echo 0)
         [ "$have" -ne "$len" ] || return 0
         # Oversized means corrupt (e.g. two writers); start the chunk again.
         [ "$have" -lt "$len" ] || { rm -f "$parts/$i"; have=0; }
@@ -82,7 +101,7 @@ fetch_chunk() {
         [ -n "$url" ] || { sleep 5; continue; }
         curl -sf -r "$((start + have))-$end" --speed-limit 10240 --speed-time 30 "$url" >> "$parts/$i" || sleep 2
     done
-    [ "$(stat -c %s "$parts/$i" 2>/dev/null || echo 0)" -eq "$len" ]
+    [ "$(filesize "$parts/$i" 2>/dev/null || echo 0)" -eq "$len" ]
 }
 
 download_artifact() {
@@ -103,17 +122,22 @@ download_artifact() {
     echo $$ > "$lock/pid"
 
     export GH_TOKEN_DL REPO; GH_TOKEN_DL=$(gh auth token)
-    export -f signed_url fetch_chunk
+    export -f signed_url fetch_chunk filesize
 
     echo "  $((total / 1024 / 1024)) MB in $n chunks, $jobs parallel connections"
     ( while sleep 5; do
-          printf '  %d / %d MB\r' $(( $(du -sb "$parts" | cut -f1) / 1024 / 1024 )) $((total / 1024 / 1024))
+          printf '  %d / %d MB\r' $(( $(dir_bytes "$parts") / 1024 / 1024 )) $((total / 1024 / 1024))
       done ) &
-    local progress=$! t0=$SECONDS rc=0 workers
+    local progress=$! t0=$SECONDS rc=0 workers wpgid
     # Own process group, so stopping this script also stops every chunk worker and curl.
-    seq 0 $((n - 1)) | setsid xargs -P "$jobs" -I{} bash -c "fetch_chunk $aid {} '$parts' $total $csize" &
+    # `setsid` isn't available on macOS; `set -m` makes bash put the backgrounded pipeline in its
+    # own process group on both platforms, but (unlike setsid) its PGID isn't always $!, so look it up.
+    set -m
+    seq 0 $((n - 1)) | xargs -P "$jobs" -I{} bash -c "fetch_chunk $aid {} '$parts' $total $csize" &
     workers=$!
-    trap 'kill -- -'"$workers"' '"$progress"' 2>/dev/null; rm -rf "'"$lock"'"; exit 130' INT TERM
+    set +m
+    wpgid=$(ps -o pgid= -p "$workers" 2>/dev/null | tr -d ' ') || wpgid=""
+    trap 'kill -- -'"${wpgid:-$workers}"' '"$progress"' 2>/dev/null; rm -rf "'"$lock"'"; exit 130' INT TERM
     wait "$workers" || rc=1
     trap - INT TERM
     kill "$progress" 2>/dev/null; wait "$progress" 2>/dev/null
@@ -121,7 +145,7 @@ download_artifact() {
     [ $rc -eq 0 ] || { echo "  some chunks failed; rerun to resume"; return 1; }
 
     for i in $(seq 0 $((n - 1))); do cat "$parts/$i"; done > "$out.tmp"
-    [ "$(stat -c %s "$out.tmp")" -eq "$total" ] || { echo "  size mismatch"; rm -f "$out.tmp"; return 1; }
+    [ "$(filesize "$out.tmp")" -eq "$total" ] || { echo "  size mismatch"; rm -f "$out.tmp"; return 1; }
     if [ -n "$digest" ]; then
         # Chunks are kept on mismatch so they can be inspected; clean removes them.
         [ "sha256:$(sha256sum "$out.tmp" | cut -d' ' -f1)" = "$digest" ] \

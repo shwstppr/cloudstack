@@ -38,7 +38,7 @@ server from it, deploys simulator zones and serves the PR's UI.
 
 ## Requirements
 
-- Linux with Docker and the Docker Compose plugin
+- Linux or macOS, with Docker and the Docker Compose plugin
 - [GitHub CLI](https://cli.github.com/) **logged in** (`gh auth login`).
   GitHub requires a token to download Actions artifacts, even for public
   repositories. Any account works; no special permissions are needed.
